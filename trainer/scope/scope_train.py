@@ -69,7 +69,7 @@ def train():
     agents = SCOPE(
         actor_dims, critic_dims, n_hunters, n_actions, env,
         fc1=128, fc2=128,
-        alpha=0.0001, beta=0.002, gamma=0.99, tau=0.01,
+        alpha=0.0001, beta=0.002, gamma=0.8, tau=0.01,
         scenario=env_name, chkpt_dir='../../tmp/scope/'
     )
 
