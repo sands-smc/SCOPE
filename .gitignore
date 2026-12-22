@@ -1,0 +1,10 @@
+# Outputs from local training and evaluation.
+/runs/
+/result/reproduction/
+
+# Python caches; upstream-tracked files remain tracked.
+__pycache__/
+*.py[cod]
+
+# Local Python environments.
+.venv/

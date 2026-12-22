@@ -1,0 +1,2 @@
+# MuJoCo is imported by trainer/scope/sim.py but absent from upstream requirements.
+mujoco==3.3.7

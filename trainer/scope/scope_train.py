@@ -1,12 +1,22 @@
 import os
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
 import warnings
 import numpy as np
+import torch
 from PIL import Image
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from model.scope import SCOPE
 from envs.UAVEnv import UAVEnv
 from memory.memory import ReplayBuffer
-from dynamics_model import MultiAgentDynamicModel
+from trainer.scope.dynamics_model import MultiAgentDynamicModel
 
 warnings.filterwarnings('ignore')
 
@@ -20,7 +30,24 @@ def save_image(env_render, filename):
     image.save(filename)
 
 ################################### Training ###################################
-def train():
+def train(episodes=10001, max_steps=100, buffer_size=1_000_000, seed=0,
+          output_dir=None):
+    if not torch.cuda.is_available():
+        raise RuntimeError('GPU training requires CUDA access; CPU fallback is disabled.')
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    output_dir = Path(output_dir or PROJECT_ROOT / 'runs' / 'gpu_train').resolve()
+    output_dir.mkdir(parents=True, exist_ok=False)
+    checkpoint_dir = output_dir / 'checkpoints'
+    checkpoint_dir.mkdir()
+    started = time.monotonic()
+    config = dict(episodes=episodes, max_steps=max_steps, buffer_size=buffer_size,
+                  seed=seed, device='cuda:0', gpu=torch.cuda.get_device_name(0),
+                  torch=torch.__version__, cuda=torch.version.cuda)
+    (output_dir / 'config.json').write_text(json.dumps(config, indent=2))
+    print('GPU training configuration:', json.dumps(config), flush=True)
     ####### initialize environment hyperparameters ######
     n_actions = 2
     env = UAVEnv(dim_actions=n_actions)
@@ -29,8 +56,8 @@ def train():
 
     # === config ===
     PRINT_INTERVAL = 10
-    N_GAMES = 10001
-    MAX_STEPS = 100
+    N_GAMES = episodes
+    MAX_STEPS = max_steps
     total_steps = 0
     score_history = []
     cost_history = []
@@ -58,7 +85,7 @@ def train():
             seq_len=seq_len,
             obs_dim=obs_dim,
             pred_len=future_steps,
-            chkpt_dir='../../tmp/scope/',
+            chkpt_dir=str(checkpoint_dir),
             name='DLinear.pt'
         )
     else:
@@ -70,12 +97,17 @@ def train():
         actor_dims, critic_dims, n_hunters, n_actions, env,
         fc1=128, fc2=128,
         alpha=0.0001, beta=0.002, gamma=0.8, tau=0.01,
-        scenario=env_name, chkpt_dir='../../tmp/scope/'
+        scenario=env_name, chkpt_dir=str(checkpoint_dir) + os.sep
     )
+    assert all(next(network.parameters()).is_cuda
+               for agent in agents.agents
+               for network in (agent.actor, agent.critic, agent.target_actor, agent.target_critic))
+    assert next(predictor.model.parameters()).is_cuda
+    print('Verified: all actor, critic, target and predictor parameters are on CUDA.', flush=True)
 
     # === initialize replay buffer ===
     memory = ReplayBuffer(
-        max_size=1_000_000,
+        max_size=buffer_size,
         critic_dims=critic_dims,
         actor_dims=actor_dims,
         n_actions=n_actions,
@@ -87,7 +119,7 @@ def train():
     ###################### logging ######################
 
     # === log files for multiple runs are NOT overwritten ===
-    log_dir = "../../train_logs/scope"
+    log_dir = str(output_dir / 'train_logs')
     if not os.path.exists(log_dir):
         os.makedirs(log_dir)
 
@@ -152,12 +184,12 @@ def train():
             state = obs_list_to_state_vector(hunters_obs)
             state_ = obs_list_to_state_vector(hunters_next_obs)
 
-            if episode_step >= MAX_STEPS:
+            if episode_step + 1 >= MAX_STEPS:
                 hunter_dones = [True] * n_hunters
 
             memory.store_transition(
                 hunters_obs, state, hunters_actions, hunters_rewards,
-                hunters_next_obs, state_, hunter_dones, episode_step, safe_values
+                hunters_next_obs, state_, hunter_dones, i_episode, safe_values
             )
 
             # === learning ===
@@ -193,9 +225,9 @@ def train():
 
         if i_episode % PRINT_INTERVAL == 0 and i_episode > 0:
             print(f'episode {i_episode}, average score {avg_score:.1f}, cost {avg_cost:.1f}, predicted loss {avg_predict_loss:.3f}')
-            agents.save_checkpoint('../../tmp/scope/last/')
+            agents.save_checkpoint(str(checkpoint_dir / 'last'))
             if use_predictor:
-                predictor.save_model('../../tmp/scope/last/')
+                predictor.save_model(str(checkpoint_dir / 'last'))
 
             # === log average reward till last episode ===
             log_avg_reward = round(avg_score, 4)
@@ -205,6 +237,28 @@ def train():
             log_f.flush()
 
     #####################################################
+    agents.save_checkpoint(str(checkpoint_dir / 'last'))
+    if use_predictor:
+        predictor.save_model(str(checkpoint_dir / 'last'))
+    log_f.close()
+    summary = dict(episodes=N_GAMES, total_steps=total_steps,
+                   learning_updates=agents.learn_step,
+                   predictor_best_loss=predictor.best_loss,
+                   elapsed_seconds=time.monotonic() - started,
+                   peak_gpu_memory_bytes=torch.cuda.max_memory_allocated(),
+                   final_reward=float(score_history[-1]),
+                   final_cost=float(cost_history[-1]))
+    (output_dir / 'summary.json').write_text(json.dumps(summary, indent=2))
+    print('Training finished:', json.dumps(summary), flush=True)
 
 if __name__ == '__main__':
-    train()
+    parser = argparse.ArgumentParser(description='Train SCOPE on CUDA (no CPU fallback).')
+    parser.add_argument('--episodes', type=int, default=10001)
+    parser.add_argument('--max-steps', type=int, default=100)
+    parser.add_argument('--buffer-size', type=int, default=1_000_000)
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--output-dir', type=Path)
+    args = parser.parse_args()
+    if min(args.episodes, args.max_steps) < 1 or args.buffer_size < 256:
+        parser.error('episodes/max-steps must be positive; buffer-size must be >= 256')
+    train(args.episodes, args.max_steps, args.buffer_size, args.seed, args.output_dir)

@@ -1,3 +1,10 @@
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+import torch
 from model.scope import SCOPE
 from envs.UAVEnv import UAVEnv
 import numpy as np
@@ -18,6 +25,8 @@ SECONDS_PER_FRAME = 2.0 / 30.0
 
 
 def test():
+    if not torch.cuda.is_available():
+        raise RuntimeError('CUDA is required; CPU fallback is disabled.')
     n_actions = 2
     future_steps = 3
     seq_len = 5
@@ -37,7 +46,7 @@ def test():
     # === initialize agent ===
     agents = SCOPE(actor_dims, critic_dims, n_hunters, n_actions, env,
                    fc1=128, fc2=128, alpha=0.0001, beta=0.002,
-                   scenario='UAV_Round_up', chkpt_dir='../../tmp/scope/')
+                   scenario='UAV_Round_up', chkpt_dir=str(PROJECT_ROOT / 'tmp' / 'scope') + '/')
 
     agents.load_checkpoint()
     print('---- Evaluating ----')
@@ -45,7 +54,7 @@ def test():
     # === initialize SPDM ===
     SPDM = MultiAgentDynamicModel(
         n_hunters, seq_len, obs_dim, future_steps,
-        chkpt_dir='../../tmp/scope/', name='DLinear.pt'
+        chkpt_dir=str(PROJECT_ROOT / 'tmp' / 'scope'), name='DLinear.pt'
     )
     SPDM.load_model()
 
@@ -59,7 +68,7 @@ def test():
     done_flag = False
 
     # load MuJoCo
-    mj_model = mujoco.MjModel.from_xml_path('../../crazyfile/scene.xml')
+    mj_model = mujoco.MjModel.from_xml_path(str(PROJECT_ROOT / 'crazyfile' / 'scene.xml'))
     mj_data = mujoco.MjData(mj_model)
 
     # === MuJoCo config ===

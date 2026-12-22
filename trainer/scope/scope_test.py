@@ -1,3 +1,11 @@
+import argparse
+from pathlib import Path
+import random
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
 import matplotlib.pyplot as plt
 from model.scope import SCOPE
 from envs.UAVEnv import UAVEnv
@@ -6,6 +14,7 @@ from PIL import Image
 import warnings
 import io
 import os
+import torch
 
 from trainer.scope.dynamics_model import MultiAgentDynamicModel
 
@@ -15,7 +24,14 @@ done_flag = False
 final_frame = 0
 
 ################################### Testing ###################################
-def test():
+def test(checkpoint_dir=None, output_dir=None, max_frames=400, seed=0):
+    if not torch.cuda.is_available():
+        raise RuntimeError('CUDA is required; CPU fallback is disabled.')
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    checkpoint_dir = Path(checkpoint_dir or PROJECT_ROOT / 'tmp' / 'scope').resolve()
+    output_dir = Path(output_dir or PROJECT_ROOT / 'result' / 'reproduction').resolve()
     n_actions = 2
     future_steps = 3
     seq_len = 5
@@ -36,14 +52,15 @@ def test():
     # === initialize agent ===
     agents = SCOPE(actor_dims, critic_dims, n_hunters, n_actions, env,
                    fc1=128, fc2=128, alpha=0.0001, beta=0.002,
-                   scenario='UAV_Round_up', chkpt_dir='../../tmp/scope/')
+                   scenario='' if (checkpoint_dir / 'agent_0_actor.pt').exists() else 'UAV_Round_up',
+                   chkpt_dir=str(checkpoint_dir) + os.sep)
 
     agents.load_checkpoint()
     print('---- Evaluating ----')
 
     # === initialize SPDM ===
     SPDM = MultiAgentDynamicModel(n_hunters, seq_len, obs_dim, future_steps,
-                                       chkpt_dir='../../tmp/scope/', name='DLinear.pt')
+                                       chkpt_dir=str(checkpoint_dir), name='DLinear.pt')
     SPDM.load_model()
 
     # === reset ===
@@ -52,10 +69,9 @@ def test():
     obs_records = [hunters_obs]
 
     images = []
-    save_dir = '../../result/scope/frames'
+    save_dir = output_dir / 'frames'
     os.makedirs(save_dir, exist_ok=True)
     total_steps = 0
-    max_frames = 400
     done_flag = False
 
     for frame in range(max_frames):
@@ -109,15 +125,14 @@ def test():
 
     print("Collision has occurred ", env.collision_num, " times")
 
-    if not os.path.exists('../../result/scope'):
-        os.makedirs('../../result/scope')
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     # save GIF
     if images:
         if done_flag:
-            gif_name = '../../result/scope/roundup_success.gif'
+            gif_name = output_dir / 'roundup_success.gif'
         else:
-            gif_name = '../../result/scope/roundup_fail.gif'
+            gif_name = output_dir / 'roundup_fail.gif'
 
         images[0].save(gif_name, save_all=True, append_images=images[1:], duration=100, loop=0)
         print(f"GIF saved as '{gif_name}'")
@@ -126,4 +141,10 @@ def test():
 
 
 if __name__ == '__main__':
-    test()
+    parser = argparse.ArgumentParser(description='Evaluate SCOPE on CUDA.')
+    parser.add_argument('--checkpoint-dir', type=Path)
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--max-frames', type=int, default=400)
+    parser.add_argument('--seed', type=int, default=0)
+    args = parser.parse_args()
+    test(args.checkpoint_dir, args.output_dir, args.max_frames, args.seed)
