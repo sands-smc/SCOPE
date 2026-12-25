@@ -1,0 +1,4 @@
+# Standalone pursuit dynamics and both random policies.
+numpy==1.26.3
+PyYAML==6.0.2
+gymnasium==1.0.0

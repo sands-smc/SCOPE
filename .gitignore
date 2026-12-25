@@ -8,3 +8,6 @@ __pycache__/
 
 # Local Python environments.
 .venv/
+
+# 各种测试目录
+/tests/

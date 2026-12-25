@@ -30,6 +30,7 @@ pycparser==2.22
 pyparsing==3.2.3
 python-dateutil==2.9.0.post0
 pytz==2025.2
+PyYAML==6.0.2
 scipy==1.13.1
 scs==3.2.7.post2
 six==1.17.0

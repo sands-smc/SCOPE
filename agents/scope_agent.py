@@ -12,7 +12,7 @@ class CriticNetwork(nn.Module):
         self.chkpt_file = chkpt_dir
         self.n_agents = n_agents
         self.n_actions = n_actions
-        self.state_dim = int(input_dims / n_agents)
+        self.state_dim = 4  # Each hunter contributes its own position and velocity.
         # === Layers ===
         self.fc1 = nn.Linear(input_dims + n_agents * n_actions, fc1_dims)
         self.fc2 = nn.Linear(fc1_dims, fc2_dims)
@@ -31,12 +31,13 @@ class CriticNetwork(nn.Module):
         B = state.size(0)
 
         # === reshape ===
-        states = state.view(B, self.n_agents, self.state_dim)  # [B, n_agents, state_dim]
+        # Only the leading hunter blocks have a per-agent layout. The MLP
+        # below also sees the evader, interference, obstacles and discovery flags.
+        states = state[:, :self.n_agents * self.state_dim].reshape(B, self.n_agents, self.state_dim)
         actions = action.view(B, self.n_agents, self.n_actions)  # [B, n_agents, action_dim]
 
         # === agent ID embedding ===
-        id_emb = F.one_hot(T.arange(self.n_agents), num_classes=self.n_agents).float().to(
-            state.device)  # [n_agents, n_agents]
+        id_emb = T.eye(self.n_agents, device=state.device)  # [n_agents, n_agents]
         id_emb = id_emb.unsqueeze(0).repeat(B, 1, 1)  # [B, n_agents, n_agents]
 
         # === concatenate state, action, id  ===
@@ -67,7 +68,7 @@ class CriticNetwork(nn.Module):
 
     def load_checkpoint(self):
         path = str(os.path.join(self.chkpt_file, self.name))
-        self.load_state_dict(T.load(path))
+        self.load_state_dict(T.load(path, map_location=self.device))
 
 
 class ActorNetwork(nn.Module):
@@ -75,7 +76,7 @@ class ActorNetwork(nn.Module):
                  n_actions, name, chkpt_dir):
         super(ActorNetwork, self).__init__()
         self.name = name
-        self.chkpt_file = str(os.path.join(chkpt_dir, name))
+        self.chkpt_file = chkpt_dir
 
         # === feature extract ===
         self.feature = nn.Sequential(
@@ -114,13 +115,15 @@ class ActorNetwork(nn.Module):
         T.save(self.state_dict(), path)
 
     def load_checkpoint(self):
-        self.load_state_dict(T.load(self.chkpt_file))
+        path = os.path.join(self.chkpt_file, self.name)
+        self.load_state_dict(T.load(path, map_location=self.device))
 
 
 class SCOPE_Agent:
-    def __init__(self, actor_dims, critic_dims, n_actions, n_agents, agent_idx, chkpt_dir,
+    def __init__(self, actor_dims, critic_dims, n_actions, n_agents, agent_idx, chkpt_dir, max_acceleration,
                     alpha=0.0001, beta=0.002, fc1=128,
                     fc2=128, gamma=0.99, tau=0.01):
+        self.max_acceleration = max_acceleration
         self.gamma = gamma
         self.tau = tau
         self.n_actions = n_actions
@@ -141,35 +144,18 @@ class SCOPE_Agent:
 
         self.update_network_parameters(tau=1)
 
-    def scope_choose_action(self, observation, time_step, env, test=False):
-        state = T.tensor([observation], dtype=T.float).to(self.actor.device)
-        actions = self.actor.forward(state)
-        actions = actions.squeeze(0)
+    def physical_action(self, action):
+        """Apply the same physical scaling for replay, actor and target critic."""
+        norm = T.linalg.vector_norm(action, dim=-1, keepdim=True)
+        return action * self.max_acceleration / norm.clamp_min(1.0)
 
-        if T.isnan(actions).any():
-            print("NaN detected in actions!")
-            print("Actions:", actions)
-            print("Input state:", state)
-            raise ValueError("NaN found in action output!")
-
-        max_noise = 0.9
-        min_noise = 0.01
-        decay_rate = 0.999995
-        noise_scale = max(min_noise, max_noise * (decay_rate ** time_step))
-        noise = 2 * T.rand(self.n_actions).to(self.actor.device) - 1
-
+    def scope_choose_action(self, observation, time_step, test=False):
+        state = T.as_tensor(observation, dtype=T.float32, device=self.actor.device)
+        action = self.actor(state)
         if not test:
-            noise = noise_scale * noise
-        else:
-            noise = 0 * noise
-
-        action = actions + noise
-
-        magnitude = T.norm(action)
-        if magnitude > env.a_max:
-            action = action / magnitude * env.a_max
-
-        return action
+            scale = max(0.01, 0.9 * 0.999995 ** time_step)
+            action = action + scale * (2 * T.rand_like(action) - 1)
+        return self.physical_action(action)
 
     def update_network_parameters(self, tau=None):
         if tau is None:

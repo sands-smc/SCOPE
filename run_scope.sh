@@ -4,9 +4,7 @@ SCOPE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCOPE_PYTHON="${SCOPE_PYTHON:-/personal_fast_storage/miniconda3/envs/scope/bin/python}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-export MPLBACKEND="${MPLBACKEND:-Agg}"
 export PYTHONDONTWRITEBYTECODE=1
-export MPLCONFIGDIR="${MPLCONFIGDIR:-$SCOPE_ROOT/runs/.matplotlib}"
 case "${1:-}" in
   train) SCOPE_ENTRY=scope_train.py ;;
   test) SCOPE_ENTRY=scope_test.py ;;

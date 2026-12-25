@@ -11,18 +11,18 @@ class ReplayBuffer:
         self.batch_size = batch_size
         self.n_actions = n_actions
 
-        self.state_memory = np.zeros((self.mem_size, critic_dims))
-        self.new_state_memory = np.zeros((self.mem_size, critic_dims))
-        self.reward_memory = np.zeros((self.mem_size, n_agents))
-        self.safe_memory = np.zeros((self.mem_size, n_agents))
-        self.terminal_memory = np.zeros((self.mem_size, n_agents), dtype=bool)
-        self.episode_memory = np.zeros(max_size)
+        self.state_memory = np.zeros((self.mem_size, critic_dims), dtype=np.float32)
+        self.new_state_memory = np.zeros((self.mem_size, critic_dims), dtype=np.float32)
+        self.reward_memory = np.zeros((self.mem_size, n_agents), dtype=np.float32)
+        self.terminal_memory = np.zeros(self.mem_size, dtype=bool)
+        self.truncated_memory = np.zeros(self.mem_size, dtype=bool)
+        self.episode_memory = np.zeros(max_size, dtype=np.int64)
 
-        self.actor_state_memory = np.zeros((self.mem_size, n_agents, max(actor_dims)))
-        self.actor_new_state_memory = np.zeros((self.mem_size, n_agents, max(actor_dims)))
-        self.actor_action_memory = np.zeros((self.mem_size, n_agents, n_actions))
+        self.actor_state_memory = np.zeros((self.mem_size, n_agents, max(actor_dims)), dtype=np.float32)
+        self.actor_new_state_memory = np.zeros((self.mem_size, n_agents, max(actor_dims)), dtype=np.float32)
+        self.actor_action_memory = np.zeros((self.mem_size, n_agents, n_actions), dtype=np.float32)
 
-    def store_transition(self, raw_obs, state, action, reward, raw_obs_, state_, done, episode, safe_values):
+    def store_transition(self, raw_obs, state, action, reward, raw_obs_, state_, terminated, truncated, episode):
         index = self.mem_cntr % self.mem_size
 
         for agent_idx in range(self.n_agents):
@@ -34,8 +34,8 @@ class ReplayBuffer:
         self.state_memory[index] = state
         self.new_state_memory[index] = state_
         self.reward_memory[index] = reward
-        self.safe_memory[index] = safe_values
-        self.terminal_memory[index] = done
+        self.terminal_memory[index] = terminated
+        self.truncated_memory[index] = truncated
         self.mem_cntr += 1
         self.episode_memory[index] = episode
 
@@ -44,18 +44,20 @@ class ReplayBuffer:
         返回某条经验所在 episode 的前 traj_len 条轨迹（包含 index 本身），
         不足部分自动补零。safe=True 时，若 index 非法则返回全 0 + 全 False mask。
         """
-        if index >= self.mem_cntr or index < 0:
+        size = min(self.mem_cntr, self.mem_size)
+        if index >= size or index < 0:
             if not safe:
                 raise IndexError("Index exceeds number of stored transitions.")
             # 返回空轨迹
             return self._empty_trajectory(traj_len)
 
-        episode_id = self.episode_memory[index]
-        episode_indices = np.where(self.episode_memory[:self.mem_cntr] == episode_id)[0]
-        pos_in_episode = np.where(episode_indices == index)[0][0]
-
-        # 找到该条经验及其之前的轨迹索引（包含 index 本身）
-        selected_indices = episode_indices[max(0, pos_in_episode - traj_len + 1):pos_in_episode + 1]
+        # 按写入顺序回溯，不能跨越当前回合或缓存中最早的有效样本。
+        oldest = (self.mem_cntr - size) % self.mem_size
+        available = (index - oldest) % self.mem_size + 1
+        offsets = np.arange(min(available, traj_len) - 1, -1, -1)
+        selected_indices = (index - offsets) % self.mem_size
+        ids = self.episode_memory[selected_indices]
+        selected_indices = selected_indices[ids == self.episode_memory[index]]
         valid_len = len(selected_indices)
 
         # 准备容器
@@ -74,7 +76,8 @@ class ReplayBuffer:
         states = np.zeros((traj_len, self.state_memory.shape[1]), dtype=np.float32)
         new_states = np.zeros_like(states)
         rewards = np.zeros((traj_len, self.n_agents), dtype=np.float32)
-        terminals = np.zeros((traj_len, self.n_agents), dtype=bool)
+        terminals = np.zeros(traj_len, dtype=bool)
+        truncated = np.zeros(traj_len, dtype=bool)
         mask = np.zeros(traj_len, dtype=bool)
 
         # 从末尾向前补齐（靠右对齐）
@@ -90,6 +93,7 @@ class ReplayBuffer:
             new_states[start:] = self.new_state_memory[selected_indices]
             rewards[start:] = self.reward_memory[selected_indices]
             terminals[start:] = self.terminal_memory[selected_indices]
+            truncated[start:] = self.truncated_memory[selected_indices]
             mask[start:] = True
 
         return {
@@ -100,6 +104,7 @@ class ReplayBuffer:
             'actor_new_states': actor_new_states,
             'new_states': new_states,
             'terminals': terminals,
+            'truncated': truncated,
             'mask': mask,
             'indices': selected_indices.tolist()
         }
@@ -121,7 +126,8 @@ class ReplayBuffer:
         states = np.zeros((traj_len, self.state_memory.shape[1]), dtype=np.float32)
         new_states = np.zeros_like(states)
         rewards = np.zeros((traj_len, self.n_agents), dtype=np.float32)
-        terminals = np.zeros((traj_len, self.n_agents), dtype=bool)
+        terminals = np.zeros(traj_len, dtype=bool)
+        truncated = np.zeros(traj_len, dtype=bool)
         mask = np.zeros(traj_len, dtype=bool)
 
         return {
@@ -132,6 +138,7 @@ class ReplayBuffer:
             'actor_new_states': actor_new_states,
             'new_states': new_states,
             'terminals': terminals,
+            'truncated': truncated,
             'mask': mask,
             'indices': []
         }
@@ -152,7 +159,6 @@ class ReplayBuffer:
 
         states = self.state_memory[batch]
         rewards = self.reward_memory[batch]
-        safe_values = self.safe_memory[batch]
         states_ = self.new_state_memory[batch]
         terminal = self.terminal_memory[batch]
 
@@ -163,7 +169,7 @@ class ReplayBuffer:
         actions = [self.actor_action_memory[batch, agent_idx]
                    for agent_idx in range(self.n_agents)]
 
-        return actor_states, states, actions, rewards, actor_new_states, states_, terminal, safe_values
+        return actor_states, states, actions, rewards, actor_new_states, states_, terminal
 
     def ready(self):
         return self.mem_cntr >= self.batch_size

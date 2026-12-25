@@ -1,264 +1,124 @@
-import os
+"""Train Hunter policies with local histories and a centralized pursuit critic."""
+
 import argparse
+import csv
 import json
+from pathlib import Path
 import random
 import sys
 import time
-from pathlib import Path
-import warnings
+
 import numpy as np
 import torch
-from PIL import Image
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from model.scope import SCOPE
-from envs.UAVEnv import UAVEnv
+from agents.evader_policy import evader_policy
+from envs import PursuitEnv
+from envs.config import DEFAULT_CONFIG
 from memory.memory import ReplayBuffer
-from trainer.scope.dynamics_model import MultiAgentDynamicModel
+from trainer.scope.pursuit import ScopePolicy, read_config
 
-warnings.filterwarnings('ignore')
 
-def obs_list_to_state_vector(obs):
-    all_state = np.hstack([np.ravel(o) for o in obs])
-    return all_state
-
-def save_image(env_render, filename):
-    image = Image.fromarray(env_render, 'RGBA')
-    image = image.convert('RGB')
-    image.save(filename)
-
-################################### Training ###################################
-def train(episodes=10001, max_steps=100, buffer_size=1_000_000, seed=0,
-          output_dir=None):
+def train(episodes=10001, max_steps=None, buffer_size=1_000_000, seed=0,
+          output_dir=None, config_path=DEFAULT_CONFIG):
+    cfg = read_config(config_path, max_steps)
+    env = PursuitEnv(cfg)
     if not torch.cuda.is_available():
-        raise RuntimeError('GPU training requires CUDA access; CPU fallback is disabled.')
+        raise RuntimeError("SCOPE training requires CUDA.")
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    output_dir = Path(output_dir or PROJECT_ROOT / 'runs' / 'gpu_train').resolve()
+    output_dir = Path(output_dir or PROJECT_ROOT / "runs" / "pursuit").resolve()
     output_dir.mkdir(parents=True, exist_ok=False)
-    checkpoint_dir = output_dir / 'checkpoints'
-    checkpoint_dir.mkdir()
+    checkpoint_dir = output_dir / "checkpoints"
     started = time.monotonic()
-    config = dict(episodes=episodes, max_steps=max_steps, buffer_size=buffer_size,
-                  seed=seed, device='cuda:0', gpu=torch.cuda.get_device_name(0),
-                  torch=torch.__version__, cuda=torch.version.cuda)
-    (output_dir / 'config.json').write_text(json.dumps(config, indent=2))
-    print('GPU training configuration:', json.dumps(config), flush=True)
-    ####### initialize environment hyperparameters ######
-    n_actions = 2
-    env = UAVEnv(dim_actions=n_actions)
-    n_hunters = env.num_hunters
-    env_name = 'UAV_Round_up'
+    (output_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    settings = dict(episodes=episodes, max_steps=env.max_steps, buffer_size=buffer_size,
+                    seed=seed, device="cuda:0", gpu=torch.cuda.get_device_name(0),
+                    torch=torch.__version__, cuda=torch.version.cuda)
+    (output_dir / "config.json").write_text(json.dumps(settings, indent=2))
+    print("Training", settings, flush=True)
 
-    # === config ===
-    PRINT_INTERVAL = 10
-    N_GAMES = episodes
-    MAX_STEPS = max_steps
-    total_steps = 0
-    score_history = []
-    cost_history = []
-    best_score = -3000
-    train_interval = 10
-    predictor_train_interval = 10        # train interval of predictor
-    warmup_steps = 100                   # warmup steps of predictor
-    use_predictor = True                 # use predictor or not
-    #####################################################
-
-    ################## initialize model #################
-
-    # === initialize predictor ===
-    predictor = None
-    if use_predictor:
-        future_steps = 3  # predict steps
-        seq_len = 5  # input steps of predictor
-        first_agent_key = list(env.hunters_observation_space.keys())[0]
-        obs_dim = env.hunters_observation_space[first_agent_key].shape[0]
-        actor_dims = [obs_dim + future_steps * obs_dim for _ in range(n_hunters)]  # raw observation + predict observation
-        critic_dims = sum(actor_dims)
-
-        predictor = MultiAgentDynamicModel(
-            n_agents=n_hunters,
-            seq_len=seq_len,
-            obs_dim=obs_dim,
-            pred_len=future_steps,
-            chkpt_dir=str(checkpoint_dir),
-            name='DLinear.pt'
-        )
-    else:
-        actor_dims = [env.hunters_observation_space[agent_id].shape[0] for agent_id in env.hunters_observation_space]
-        critic_dims = sum(actor_dims)
-
-    # === initialize agents ===
-    agents = SCOPE(
-        actor_dims, critic_dims, n_hunters, n_actions, env,
-        fc1=128, fc2=128,
-        alpha=0.0001, beta=0.002, gamma=0.8, tau=0.01,
-        scenario=env_name, chkpt_dir=str(checkpoint_dir) + os.sep
-    )
-    assert all(next(network.parameters()).is_cuda
-               for agent in agents.agents
-               for network in (agent.actor, agent.critic, agent.target_actor, agent.target_critic))
-    assert next(predictor.model.parameters()).is_cuda
-    print('Verified: all actor, critic, target and predictor parameters are on CUDA.', flush=True)
-
-    # === initialize replay buffer ===
+    policy = ScopePolicy(env, checkpoint_dir, training=True)
     memory = ReplayBuffer(
-        max_size=buffer_size,
-        critic_dims=critic_dims,
-        actor_dims=actor_dims,
-        n_actions=n_actions,
-        n_agents=n_hunters,
-        batch_size=256
+        max_size=buffer_size, critic_dims=env.state_dim, actor_dims=policy.actor_dims,
+        n_actions=2, n_agents=env.num_hunters, batch_size=256,
     )
-    #####################################################
+    total_steps = successes = capture_steps = 0
+    best_score = -np.inf
+    scores = []
+    with (output_dir / "episodes.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["episode", "total_steps", "steps", "success", "truncated", "success_rate",
+                         "mean_capture_steps", "collisions", "final_interference", "team_return",
+                         "predictor_loss", *("mean_" + key for key in env.REWARD_NAMES)])
+        for episode in range(episodes):
+            obs, escape_obs, state, _ = env.reset(seed=seed if episode == 0 else None)
+            policy.reset()
+            local = policy.features(obs)
+            score = 0.0
+            terms = dict.fromkeys(env.REWARD_NAMES, 0.0)
+            losses = []
+            while True:
+                actions = policy.agents.agents_choose_action(local, total_steps, test=False)
+                obs, escape_obs, next_state, rewards, terminated, truncated, info = env.step(
+                    actions, evader_policy(escape_obs)
+                )
+                next_local = policy.features(obs)
+                memory.store_transition(local, state, actions, rewards, next_local, next_state,
+                                        terminated, truncated, episode)
+                if total_steps % 10 == 0:
+                    policy.agents.learn(memory)
+                    if total_steps > 100:
+                        losses.append(policy.predictor.train_step(memory))
+                state, local = next_state, next_local
+                total_steps += 1
+                score += float(rewards.sum())
+                for key, values in info["reward_terms"].items():
+                    terms[key] += float(values.mean())
+                if terminated or truncated:
+                    break
 
-    ###################### logging ######################
+            if terminated:
+                successes += 1
+                capture_steps += info["current_step"]
+            success_rate = successes / (episode + 1)
+            mean_capture = capture_steps / successes if successes else None
+            scores.append(score)
+            writer.writerow([episode, total_steps, info["current_step"], terminated, truncated,
+                             success_rate, mean_capture, info["collision_count"], info["interference"],
+                             score, np.mean(losses) if losses else None, *terms.values()])
+            if (episode + 1) % 10 == 0 or episode + 1 == episodes:
+                stream.flush()
+                average = float(np.mean(scores[-10:]))
+                print(f"Episode {episode + 1}   mean return {average:.2f}   "
+                      f"success {success_rate:.1%}   mean capture steps {mean_capture}", flush=True)
+                if average > best_score:
+                    best_score = average
+                    policy.save(checkpoint_dir / "best")
+                policy.save(checkpoint_dir / "last")
 
-    # === log files for multiple runs are NOT overwritten ===
-    log_dir = str(output_dir / 'train_logs')
-    if not os.path.exists(log_dir):
-        os.makedirs(log_dir)
-
-    log_dir = log_dir + '/' + env_name + '/'
-    if not os.path.exists(log_dir):
-        os.makedirs(log_dir)
-
-    # === get number of log files in log directory ===
-    current_num_files = next(os.walk(log_dir))[2]
-    run_num = len(current_num_files)
-
-    # === create new log file for each run ===
-    log_f_name = log_dir + env_name + "_log_" + str(run_num) + ".csv"
-
-    print("current logging run number for " + env_name + " : ", run_num)
-    print("logging at : " + log_f_name)
-
-    # === logging file ===
-    log_f = open(log_f_name, "w+")
-    log_f.write('episode,timestep,reward,cost,SPDM\n')
-    #####################################################
-
-    ################# training procedure ################
-    print('---- training start ----')
-
-    # === training loop ===
-    for i_episode in range(N_GAMES):
-        # === environment reset ===
-        raw_hunters_obs, _ = env.reset()  # raw observation
-
-        if use_predictor:
-            # === predict states concatenate ===
-            preds = predictor.update_and_predict(raw_hunters_obs)
-            hunters_obs = [np.concatenate([raw_hunters_obs[j], preds[j].reshape(-1)]) for j in range(n_hunters)]
-        else:
-            hunters_obs = raw_hunters_obs
-
-        score = 0
-        cost = 0
-        hunter_dones = [False] * n_hunters
-        episode_step = 0
-        predict_losses = []
-
-        while not any(hunter_dones):
-            # === hunters choose actions ===
-            hunters_actions, modified = agents.agents_choose_action(hunters_obs, total_steps, False)
-
-            # === targets choose actions ===
-            targets_actions = env.targets_choose_action()
-
-            # === Step ===
-            raw_hunters_obs_next, _, hunters_rewards, _, hunter_dones, safe_values = env.step(hunters_actions, targets_actions, modified)
-
-            if use_predictor:
-                # === predict states concatenate ===
-                preds_next = predictor.update_and_predict(raw_hunters_obs_next)
-                hunters_next_obs = [np.concatenate([raw_hunters_obs_next[j], preds_next[j].reshape(-1)]) for j in range(n_hunters)]
-            else:
-                hunters_next_obs = raw_hunters_obs_next
-
-            # === store experience ===
-            state = obs_list_to_state_vector(hunters_obs)
-            state_ = obs_list_to_state_vector(hunters_next_obs)
-
-            if episode_step + 1 >= MAX_STEPS:
-                hunter_dones = [True] * n_hunters
-
-            memory.store_transition(
-                hunters_obs, state, hunters_actions, hunters_rewards,
-                hunters_next_obs, state_, hunter_dones, i_episode, safe_values
-            )
-
-            # === learning ===
-            if total_steps % train_interval == 0:
-                agents.learn(memory)
-
-            # === predictor learning ===
-            if total_steps > warmup_steps and total_steps % predictor_train_interval == 0 and use_predictor:
-                predict_loss = predictor.train_step(memory)
-                predict_losses.append(predict_loss)
-
-            # === update states ===
-            hunters_obs = hunters_next_obs
-            score += sum(hunters_rewards)
-            cost += sum(safe_values)
-            total_steps += 1
-            episode_step += 1
-
-        # === log in logging file ===
-        score_history.append(score.item())
-        cost_history.append(cost.item())
-        avg_score = np.mean(score_history[-PRINT_INTERVAL:])
-        avg_cost = np.mean(cost_history[-PRINT_INTERVAL:])
-        avg_predict_loss = np.mean(predict_losses)
-
-        if i_episode % PRINT_INTERVAL == 0 and i_episode > 0 and avg_score > best_score:
-            print('New best score', avg_score, '>', best_score, 'saving models...')
-            agents.save_checkpoint()
-
-            if use_predictor:
-                predictor.save_model()
-            best_score = avg_score
-
-        if i_episode % PRINT_INTERVAL == 0 and i_episode > 0:
-            print(f'episode {i_episode}, average score {avg_score:.1f}, cost {avg_cost:.1f}, predicted loss {avg_predict_loss:.3f}')
-            agents.save_checkpoint(str(checkpoint_dir / 'last'))
-            if use_predictor:
-                predictor.save_model(str(checkpoint_dir / 'last'))
-
-            # === log average reward till last episode ===
-            log_avg_reward = round(avg_score, 4)
-            log_avg_cost = round(avg_cost, 4)
-            log_avg_predict_loss = round(avg_predict_loss, 4)
-            log_f.write('{},{},{},{},{}\n'.format(i_episode, total_steps, log_avg_reward, log_avg_cost, log_avg_predict_loss))
-            log_f.flush()
-
-    #####################################################
-    agents.save_checkpoint(str(checkpoint_dir / 'last'))
-    if use_predictor:
-        predictor.save_model(str(checkpoint_dir / 'last'))
-    log_f.close()
-    summary = dict(episodes=N_GAMES, total_steps=total_steps,
-                   learning_updates=agents.learn_step,
-                   predictor_best_loss=predictor.best_loss,
+    summary = dict(episodes=episodes, total_steps=total_steps, learning_updates=policy.agents.learn_step,
+                   success_rate=success_rate, mean_capture_steps=mean_capture,
                    elapsed_seconds=time.monotonic() - started,
-                   peak_gpu_memory_bytes=torch.cuda.max_memory_allocated(),
-                   final_reward=float(score_history[-1]),
-                   final_cost=float(cost_history[-1]))
-    (output_dir / 'summary.json').write_text(json.dumps(summary, indent=2))
-    print('Training finished:', json.dumps(summary), flush=True)
+                   peak_gpu_memory_bytes=torch.cuda.max_memory_allocated(), final_reward=scores[-1])
+    (output_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    print("Training finished", summary, flush=True)
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Train SCOPE on CUDA (no CPU fallback).')
-    parser.add_argument('--episodes', type=int, default=10001)
-    parser.add_argument('--max-steps', type=int, default=100)
-    parser.add_argument('--buffer-size', type=int, default=1_000_000)
-    parser.add_argument('--seed', type=int, default=0)
-    parser.add_argument('--output-dir', type=Path)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--episodes", type=int, default=10001)
+    parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--buffer-size", type=int, default=1_000_000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    if min(args.episodes, args.max_steps) < 1 or args.buffer_size < 256:
-        parser.error('episodes/max-steps must be positive; buffer-size must be >= 256')
-    train(args.episodes, args.max_steps, args.buffer_size, args.seed, args.output_dir)
+    if args.episodes < 1 or args.buffer_size < 256:
+        parser.error("episodes must be positive and buffer-size must be >= 256")
+    train(args.episodes, args.max_steps, args.buffer_size, args.seed, args.output_dir, args.config)

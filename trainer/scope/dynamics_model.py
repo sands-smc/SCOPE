@@ -108,7 +108,6 @@ class MultiAgentDynamicModel:
 
         self.chkpt_dir = chkpt_dir
         self.name = name
-        os.makedirs(self.chkpt_dir, exist_ok=True)
 
         self.use_norm = use_norm
         if self.use_norm:
@@ -116,7 +115,15 @@ class MultiAgentDynamicModel:
         else:
             self.normers = None
 
-        # ----------- model save/load -----------
+    def reset(self):
+        """Keep learned parameters, but never carry observation history across episodes."""
+        for history in self.histories:
+            history.history.clear()
+        if self.use_norm:
+            self.normers = [RunningStandardizer(self.obs_dim, device=self.device)
+                            for _ in range(self.n_agents)]
+
+    # ----------- model save/load -----------
     def save_model(self, path=None):
         if not path:
             path = self.chkpt_dir
@@ -157,27 +164,20 @@ class MultiAgentDynamicModel:
 
     # ----------- sample trajectory -----------
     def _sample_boundaries_in_episode(self, memory):
-        if memory.mem_cntr <= (self.seq_len + self.pred_len):
+        # A single episode can straddle the end of the circular buffer. Pick
+        # contiguous slices in storage and reject windows crossing an episode.
+        window = self.seq_len + self.pred_len
+        size = min(memory.mem_cntr, memory.mem_size)
+        if size < window:
             return None
-
-        trial = 0
-        while trial < 20:
-            g = np.random.randint(0, min(memory.mem_cntr, memory.mem_size))
-            ep_id = memory.episode_memory[g]
-            ep_indices = np.where(memory.episode_memory[:memory.mem_cntr] == ep_id)[0]
-            if len(ep_indices) < (self.seq_len + self.pred_len):
-                trial += 1
+        cursor = memory.mem_cntr % memory.mem_size
+        for _ in range(20):
+            start = np.random.randint(size - window + 1)
+            if memory.mem_cntr > size and start < cursor < start + window:
                 continue
-
-            low = self.seq_len - 1
-            high = len(ep_indices) - 1 - self.pred_len
-            if high < low:
-                trial += 1
-                continue
-
-            pos = np.random.randint(low, high + 1)
-            idx = ep_indices[pos]
-            return idx
+            episode_ids = memory.episode_memory[start:start + window]
+            if np.all(episode_ids == episode_ids[0]):
+                return start + self.seq_len - 1
         return None
 
     # ----------- training -----------
@@ -252,7 +252,6 @@ class MultiAgentDynamicModel:
 
         if mean_loss < self.best_loss:
             self.best_loss = mean_loss
-            self.save_model()
 
         return mean_loss
 
