@@ -44,7 +44,6 @@ def summarize(rows):
         "mean_capture_steps": float(np.mean(captures)) if captures else None,
         "mean_episode_steps": float(np.mean([row["steps"] for row in rows])),
         "mean_collisions": float(np.mean([row["collisions"] for row in rows])),
-        "mean_final_interference": float(np.mean([row["interference"] for row in rows])),
         "mean_return_per_hunter": float(np.mean([row["rewards_per_hunter"] for row in rows])),
         "mean_return_by_term": {
             key: float(np.mean([row["mean_return_by_term"][key] for row in rows]))

@@ -54,7 +54,7 @@ def train(episodes=10001, max_steps=None, buffer_size=1_000_000, seed=0,
     with (output_dir / "episodes.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["episode", "total_steps", "steps", "success", "truncated", "success_rate",
-                         "mean_capture_steps", "collisions", "final_interference", "team_return",
+                         "mean_capture_steps", "collisions", "team_return",
                          "predictor_loss", *("mean_" + key for key in env.REWARD_NAMES)])
         for episode in range(episodes):
             obs, escape_obs, state, _ = env.reset(seed=seed if episode == 0 else None)
@@ -90,7 +90,7 @@ def train(episodes=10001, max_steps=None, buffer_size=1_000_000, seed=0,
             mean_capture = capture_steps / successes if successes else None
             scores.append(score)
             writer.writerow([episode, total_steps, info["current_step"], terminated, truncated,
-                             success_rate, mean_capture, info["collision_count"], info["interference"],
+                             success_rate, mean_capture, info["collision_count"],
                              score, np.mean(losses) if losses else None, *terms.values()])
             if (episode + 1) % 10 == 0 or episode + 1 == episodes:
                 stream.flush()

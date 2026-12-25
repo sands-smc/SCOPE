@@ -47,12 +47,10 @@ _SPAWN = dict(count=_count, spawn_x=_interval, spawn_y=_interval)
 _AGENT = dict(**_SPAWN, radius=_positive, max_speed=_positive, max_acceleration=_positive)
 _SCHEMA = {
     "environment": dict(length=_positive, width=_positive, time_step=_positive, max_steps=_count),
-    "hunter": dict(**_AGENT, obs_radius=_nonnegative),
+    "hunter": dict(**_AGENT, obs_radius=_nonnegative, capture_radius=_positive),
     "evader": dict(**_AGENT, d_escape=_positive),
     "obstacle": dict(**_SPAWN, radius_range=_interval, speed=_nonnegative),
     "laser": dict(num_lasers=_count, laser_range=_positive),
-    "interference": dict(radius=_positive, strength=_positive, min_hunters=_count,
-                         max_interference=_positive, decay_rate=_nonnegative),
     "reward": dict(obstacle_collision=_number, agent_collision=_number, first_discovery=_number,
                    distance_decay=_nonnegative, capture_success=_number, time_penalty=_number),
 }
@@ -72,10 +70,6 @@ def validate_config(cfg):
 
     if cfg["evader"]["count"] != 1:
         raise ValueError("evader.count must be 1 for single-evader pursuit")
-    if cfg["interference"]["decay_rate"] > 1:
-        raise ValueError("interference.decay_rate must be in [0, 1]")
-    if cfg["interference"]["min_hunters"] > cfg["hunter"]["count"]:
-        raise ValueError("interference.min_hunters exceeds hunter.count")
     if cfg["obstacle"]["radius_range"][0] <= 0:
         raise ValueError("obstacle.radius_range must be positive")
 

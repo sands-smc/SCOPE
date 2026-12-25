@@ -10,6 +10,7 @@ hunter:
   max_speed: 0.12
   max_acceleration: 0.04
   obs_radius: 1.5
+  capture_radius: 0.2
   spawn_x: [0.1, 3.9]
   spawn_y: [0.1, 0.4]
 
@@ -32,13 +33,6 @@ obstacle:
 laser:
   num_lasers: 16
   laser_range: 0.25
-
-interference:
-  radius: 0.2
-  strength: 2
-  min_hunters: 3
-  max_interference: 100
-  decay_rate: 0.1
 
 reward:
   obstacle_collision: -2

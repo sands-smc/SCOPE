@@ -34,7 +34,6 @@ def rollout(env, seed):
                 "steps": info["current_step"],
                 "team_return": float(returns.sum()),
                 "collisions": info["collision_count"],
-                "interference": info["interference"],
                 "reason": "capture" if terminated else "timeout",
             }
     raise RuntimeError(f"Episode {seed} did not end within {env.max_steps} steps")
@@ -52,7 +51,7 @@ def main():
     for seed in range(args.seed, args.seed + args.episodes):
         result = rollout(env, seed)
         print("seed={seed} steps={steps} team_return={team_return:.6f} "
-              "collisions={collisions} interference={interference:.6f} reason={reason}".format(**result))
+              "collisions={collisions} reason={reason}".format(**result))
     env.close()
 
 

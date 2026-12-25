@@ -41,21 +41,13 @@ class Hunter(Agent):
     def __init__(self, index, cfg):
         super().__init__(f"hunter_{index}", cfg["hunter"], cfg["laser"])
         self.obs_radius = cfg["hunter"]["obs_radius"]
-        self.interference_radius = cfg["interference"]["radius"]
-        self.interference_strength = cfg["interference"]["strength"]
+        self.capture_radius = cfg["hunter"]["capture_radius"]
 
 
 class Evader(Agent):
     def __init__(self, cfg):
         super().__init__("evader_0", cfg["evader"], cfg["laser"])
         self.d_escape = cfg["evader"]["d_escape"]
-        self.max_interference = cfg["interference"]["max_interference"]
-        self.decay_rate = cfg["interference"]["decay_rate"]
-        self.interference = 0.0
-
-    def reset(self, position):
-        super().reset(position)
-        self.interference = 0.0
 
 
 class Obstacle:

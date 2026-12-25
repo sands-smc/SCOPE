@@ -32,7 +32,7 @@ class CriticNetwork(nn.Module):
 
         # === reshape ===
         # Only the leading hunter blocks have a per-agent layout. The MLP
-        # below also sees the evader, interference, obstacles and discovery flags.
+        # below also sees the evader, obstacles and discovery flags.
         states = state[:, :self.n_agents * self.state_dim].reshape(B, self.n_agents, self.state_dim)
         actions = action.view(B, self.n_agents, self.n_actions)  # [B, n_agents, action_dim]
 
@@ -68,7 +68,16 @@ class CriticNetwork(nn.Module):
 
     def load_checkpoint(self):
         path = str(os.path.join(self.chkpt_file, self.name))
-        self.load_state_dict(T.load(path, map_location=self.device))
+        weights = T.load(path, map_location=self.device)
+        if "fc1.weight" in weights and weights["fc1.weight"].shape[1] != self.fc1.in_features:
+            action_dim = self.n_agents * self.n_actions
+            raise ValueError(
+                f"Incompatible Critic checkpoint {path}: for {action_dim} action inputs, "
+                f"expected state size {self.fc1.in_features - action_dim}, "
+                f"got {weights['fc1.weight'].shape[1] - action_dim}. "
+                "Use weights trained with a matching environment configuration."
+            )
+        self.load_state_dict(weights)
 
 
 class ActorNetwork(nn.Module):

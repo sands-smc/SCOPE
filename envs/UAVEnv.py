@@ -7,7 +7,7 @@ import numpy as np
 from gymnasium import spaces
 
 from .config import load_config, validate_config
-from .math_tools import directions, laser_distances
+from .math_tools import directions, is_capture_blocked, laser_distances
 from .physics import Evader, Hunter, Obstacle, resolve_collisions
 
 
@@ -28,7 +28,7 @@ class PursuitEnv:
     """Single-evader MPE-style environment. Call reset before the first step."""
 
     MAX_SPAWN_ATTEMPTS = 1000
-    REWARD_NAMES = ("safety", "first_discovery", "distance", "interference",
+    REWARD_NAMES = ("safety", "first_discovery", "distance",
                     "capture_success", "time_penalty")
 
     def __init__(self, cfg=None):
@@ -56,14 +56,14 @@ class PursuitEnv:
         self.obstacles = [Obstacle(i) for i in range(self.num_obstacles)]
 
         self.obs_dim = 4 + 2 * (self.num_hunters - 1) + 3 + self.num_lasers
-        self.state_dim = 4 * len(self.agents) + 1 + 5 * self.num_obstacles + self.num_hunters
+        self.state_dim = 4 * len(self.agents) + 5 * self.num_obstacles + self.num_hunters
         self.hunters_action_space = {h.name: self._action_space(h) for h in self.hunters}
         self.evaders_action_space = {e.name: self._action_space(e) for e in self.evaders}
         self.hunters_observation_space = {
             h.name: spaces.Box(-1.0, 1.0, (self.obs_dim,), dtype=np.float32)
             for h in self.hunters
         }
-        self.state_space = spaces.Box(-1.0, np.inf, (self.state_dim,), dtype=np.float32)
+        self.state_space = spaces.Box(-1.0, 1.0, (self.state_dim,), dtype=np.float32)
         self._renderer = None
         self._initialized = False
 
@@ -135,11 +135,9 @@ class PursuitEnv:
         hunter_collisions = self.collisions[:self.num_hunters]
         self.collision_num += int(hunter_collisions.sum())
 
-        self.update_interference()
         self.update_lasers()
         self.update_visibility_mask()
-        self.terminated = bool(self.evader.interference >= self.evader.max_interference
-                               and not hunter_collisions.any())
+        self.terminated = self.check_capture()
         self.truncated = self.current_step >= self.max_steps and not self.terminated
         first_seen = self.visible & ~self.has_discovered
         rewards = self.reward_calculate(first_seen, self.terminated)
@@ -160,15 +158,16 @@ class PursuitEnv:
         ])
         return self.visible.copy()
 
-    def update_interference(self):
-        participants = [
-            h for h in self.hunters
-            if np.linalg.norm(h.pos - self.evader.pos) <= h.interference_radius + 1e-12
-        ]
-        if len(participants) >= self.cfg["interference"]["min_hunters"]:
-            self.evader.interference += sum(h.interference_strength for h in participants)
-        elif not participants:
-            self.evader.interference *= 1 - self.evader.decay_rate
+    def check_capture(self):
+        """Use resolved positions and this step's Hunter contacts only."""
+        if self.collisions[:self.num_hunters].any():
+            return False
+        for hunter in self.hunters:
+            if np.linalg.norm(hunter.pos - self.evader.pos) > hunter.capture_radius + 1e-12:
+                continue
+            if not is_capture_blocked(hunter.pos, self.evader.pos, self.obstacles):
+                return True
+        return False
 
     def get_hunter_obs(self):
         """Normalized rows in hunter ID order. Only current local visibility is exposed."""
@@ -208,7 +207,6 @@ class PursuitEnv:
         fields = []
         for agent in self.agents:
             fields.extend((agent.pos / self.bounds, agent.vel / agent.max_speed))
-        fields.append([self.evader.interference / self.evader.max_interference])
         params = self.cfg["obstacle"]
         for obs in self.obstacles:
             fields.extend((obs.pos / self.bounds, obs.vel / (params["speed"] or 1.0),
@@ -228,7 +226,6 @@ class PursuitEnv:
             "safety": safety,
             "first_discovery": first_seen * cfg["first_discovery"],
             "distance": np.exp(-cfg["distance_decay"] * distance),
-            "interference": np.full(self.num_hunters, e.interference / e.max_interference),
             "capture_success": np.full(self.num_hunters, cfg["capture_success"] if terminated else 0),
             "time_penalty": np.full(self.num_hunters, cfg["time_penalty"]),
         }
@@ -240,7 +237,6 @@ class PursuitEnv:
             "visible": self.visible.copy(),
             "visible_count": int(self.visible.sum()),
             "has_discovered": self.has_discovered.copy(),
-            "interference": self.evader.interference,
             "success": self.terminated,
             "truncated": self.truncated,
             "obstacle_or_boundary_collision": self.collisions[:self.num_hunters, 0].copy(),

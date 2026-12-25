@@ -87,7 +87,7 @@ class DemoPolicy:
         self.max_acceleration = env.hunters[0].max_acceleration
         self.max_speed = env.hunters[0].max_speed
         self.standoff = max(env.hunters[0].radius + env.evader.radius,
-                            0.75 * env.hunters[0].interference_radius)
+                            0.75 * env.hunters[0].capture_radius)
         self.goal = 4 + 2 * (env.num_hunters - 1)
 
     def reset(self):
@@ -135,6 +135,6 @@ def run_episode(env, policy, initial, on_frame=None):
     return {
         "success": terminated, "truncated": truncated,
         "steps": info["current_step"], "collisions": info["collision_count"],
-        "interference": info["interference"], "rewards_per_hunter": returns.tolist(),
+        "rewards_per_hunter": returns.tolist(),
         "mean_return_by_term": terms,
     }

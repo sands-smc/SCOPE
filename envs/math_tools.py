@@ -3,6 +3,25 @@
 import numpy as np
 
 
+def point_to_segment_distance(point, start, end):
+    """Minimum distance to the closed segment, including coincident endpoints."""
+    segment = np.subtract(end, start)
+    offset = np.subtract(point, start)
+    length_sq = segment @ segment
+    if length_sq == 0:
+        return np.linalg.norm(offset)
+    t = np.clip((offset @ segment) / length_sq, 0.0, 1.0)
+    return np.linalg.norm(offset - t * segment)
+
+
+def is_capture_blocked(hunter_pos, evader_pos, obstacles):
+    """Tangency to a physical obstacle blocks capture. No lidar inflation."""
+    return any(
+        point_to_segment_distance(o.pos, hunter_pos, evader_pos) <= o.radius + 1e-12
+        for o in obstacles
+    )
+
+
 def limit(vector, maximum):
     # A pair of finite components can have an unrepresentable Euclidean norm.
     peak = max(abs(vector[0]), abs(vector[1]))

@@ -4,7 +4,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
-from matplotlib.patches import Circle, Rectangle
+from matplotlib.patches import Circle
 
 
 INK = "#193345"
@@ -12,7 +12,7 @@ MUTED = "#536d7c"
 HUNTER = "#1266b1"
 EVADER = "#ca3e32"
 SIGHT = "#008674"
-JAM = "#bf7109"
+CAPTURE = "#8053b0"
 COLLISION = "#ac247b"
 
 
@@ -75,7 +75,7 @@ class Renderer:
             if env.visible[i]:
                 ax.plot(*np.stack((hunter.pos, env.evader.pos)).T, color=SIGHT, lw=1.1, alpha=0.8)
         ring(env.evader.pos, env.evader.d_escape, EVADER, ":")
-        ring(env.evader.pos, env.hunters[0].interference_radius, JAM, "--")
+        ring(env.evader.pos, env.hunters[0].capture_radius, CAPTURE, "--")
 
         for i, agent in enumerate(env.agents):
             is_evader = agent is env.evader
@@ -104,17 +104,13 @@ class Renderer:
         status = "Captured" if env.terminated else "Time limit" if env.truncated else "In pursuit"
         ax.text(0, 0.94, status, color=INK, size=19, weight="bold")
         ax.text(0, 0.88, f"Step {env.current_step} / {env.max_steps}", color=MUTED, size=12)
-        ratio = env.evader.interference / env.evader.max_interference
-        ax.text(0, 0.77, "Interference", color=INK, weight="bold")
-        ax.text(1, 0.77, f"{ratio:.1%}", color=JAM, ha="right", weight="bold")
-        ax.add_patch(Rectangle((0, 0.71), 1, 0.028, fc="#e8eef2"))
-        ax.add_patch(Rectangle((0, 0.71), min(1, ratio), 0.028, fc=JAM))
         for index, (label, value) in enumerate((
+            ("Capture radius", f"{env.hunters[0].capture_radius:g}"),
             ("Seeing evader", f"{env.visible.sum()} / {env.num_hunters}"),
             ("Ever discovered", f"{env.has_discovered.sum()} / {env.num_hunters}"),
             ("Hunter collisions", str(env.collision_num)),
         )):
-            y = 0.63 - 0.06 * index
+            y = 0.77 - 0.08 * index
             ax.text(0, y, label, color=MUTED)
             ax.text(1, y, value, color=INK, ha="right", weight="bold")
         ax.axhline(0.445, color="#dfebf0")
@@ -122,7 +118,7 @@ class Renderer:
             ("Hunter sight radius", HUNTER, ":"),
             ("Visible to hunter", SIGHT, "-"),
             ("Evader threat radius", EVADER, ":"),
-            ("Interference radius", JAM, "--"),
+            ("Capture radius", CAPTURE, "--"),
             ("Lidar beams", MUTED, "-"),
             ("Collision", COLLISION, "-"),
         )):
